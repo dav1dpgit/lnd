@@ -34,6 +34,21 @@ const (
 	// InvoiceErrorNamespaceType is a record containing the sub-namespace of
 	// tlvs that describe an invoice error.
 	InvoiceErrorNamespaceType tlv.Type = 68
+
+	// HeldHtlcAvailableType is the async payments message
+	// held_htlc_available (bolts #1149): a payer tells an often-offline
+	// recipient that a payment is held for it. Terminus patch: the type
+	// is even, so without a record for it the whole onion message is
+	// refused as an unknown even type and never reaches a subscriber.
+	// LND itself does nothing with it; an application that subscribes
+	// to onion messages answers it.
+	HeldHtlcAvailableType tlv.Type = 72
+
+	// ReleaseHeldHtlcType is the async payments message
+	// release_held_htlc (bolts #1149): the recipient, or a node that
+	// answers for it, tells the holder of the payment to let it go.
+	// Terminus patch, as HeldHtlcAvailableType.
+	ReleaseHeldHtlcType tlv.Type = 74
 )
 
 var (
@@ -142,6 +157,15 @@ func (o *OnionMessagePayload) Decode(r io.Reader) (map[tlv.Type][]byte, error) {
 		invoiceRequestPayload = &FinalHopTLV{
 			TLVType: InvoiceRequestNamespaceType,
 		}
+
+		// Terminus patch: the two async payments messages.
+		heldHtlcAvailablePayload = &FinalHopTLV{
+			TLVType: HeldHtlcAvailableType,
+		}
+
+		releaseHeldHtlcPayload = &FinalHopTLV{
+			TLVType: ReleaseHeldHtlcType,
+		}
 	)
 	// Create a non-nil entry so that we can directly decode into it.
 	o.ReplyPath = &sphinx.BlindedPath{}
@@ -170,6 +194,18 @@ func (o *OnionMessagePayload) Decode(r io.Reader) (map[tlv.Type][]byte, error) {
 		tlv.MakePrimitiveRecord(
 			InvoiceErrorNamespaceType,
 			&invoiceErrorPayload.Value,
+		),
+		// Terminus patch: records for the two async payments messages,
+		// for the reason given above for the invoice records: they are
+		// even, so decoding fails without them. Their values are handed
+		// on as they came (held_htlc_available has an empty value).
+		tlv.MakePrimitiveRecord(
+			HeldHtlcAvailableType,
+			&heldHtlcAvailablePayload.Value,
+		),
+		tlv.MakePrimitiveRecord(
+			ReleaseHeldHtlcType,
+			&releaseHeldHtlcPayload.Value,
 		),
 	}
 
@@ -251,6 +287,20 @@ func (o *OnionMessagePayload) Decode(r io.Reader) (map[tlv.Type][]byte, error) {
 	if _, ok := tlvMap[InvoiceRequestNamespaceType]; ok {
 		o.FinalHopTLVs = append(
 			o.FinalHopTLVs, invoiceRequestPayload,
+		)
+	}
+
+	// Terminus patch: the two async payments messages, handed on like
+	// the three above.
+	if _, ok := tlvMap[HeldHtlcAvailableType]; ok {
+		o.FinalHopTLVs = append(
+			o.FinalHopTLVs, heldHtlcAvailablePayload,
+		)
+	}
+
+	if _, ok := tlvMap[ReleaseHeldHtlcType]; ok {
+		o.FinalHopTLVs = append(
+			o.FinalHopTLVs, releaseHeldHtlcPayload,
 		)
 	}
 
