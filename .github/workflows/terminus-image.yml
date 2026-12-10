@@ -3,12 +3,18 @@ name: Terminus image
 # Builds LND from this branch with LND's own Dockerfile — the same file and the same
 # `make release-install` the official lightninglabs/lnd image is built with — and
 # publishes it as ghcr.io/<owner>/lnd-terminus:<release>. The only difference from
-# the official image of the same release is the one commit on this branch.
+# the official image of the same release is the commits on this branch.
+#
+# A branch is named <LND release>-terminus for the first build on a release and
+# <LND release>-terminus-<n> for a later one (v0.21.8-beta-terminus-2). The image
+# and the binary release carry the same ending (v0.21.8-beta-2), so a build never
+# takes the name of an earlier one.
 
 on:
   push:
     branches:
       - 'v*-terminus'
+      - 'v*-terminus-*'
   workflow_dispatch: {}
 
 permissions:
@@ -16,7 +22,31 @@ permissions:
   packages: write
 
 jobs:
+  # LND's own unit tests for the packages this branch changes outside the channel
+  # code: the onion message payload and the onion message handling. Nothing is
+  # built or published unless they pass.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Go version
+        run: echo "GO_VERSION=$(sed -n 's/^GO_VERSION = //p' Makefile)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Unit tests (lnwire)
+        run: make unit pkg=lnwire
+
+      - name: Unit tests (onionmessage)
+        run: make unit pkg=onionmessage
+
   image:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -25,7 +55,9 @@ jobs:
       - name: Names
         run: |
           BR="${GITHUB_REF_NAME}"
-          echo "RELEASE=${BR%-terminus}" >> "$GITHUB_ENV"
+          BASE="${BR%%-terminus*}"
+          echo "BASE=${BASE}" >> "$GITHUB_ENV"
+          echo "RELEASE=${BASE}${BR#"${BASE}-terminus"}" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/lnd-terminus" >> "$GITHUB_ENV"
 
       - uses: docker/setup-qemu-action@v3
@@ -51,7 +83,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.description=LND ${{ env.RELEASE }} plus one commit: zero-conf and scid-alias on static-remote-key channels
+            org.opencontainers.image.description=LND ${{ env.BASE }} plus the commits of this branch: zero-conf and scid-alias on static-remote-key channels; the two async payments onion messages handed to subscribers
 
       - name: Image digest
         run: |
@@ -63,6 +95,7 @@ jobs:
   # terminus-<release> with a sha256 file. A release that already exists is never
   # overwritten: this step fails instead, and a new release needs a new name.
   binary:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -75,11 +108,13 @@ jobs:
       - name: Names
         run: |
           BR="${GITHUB_REF_NAME}"
-          echo "RELEASE=${BR%-terminus}" >> "$GITHUB_ENV"
+          BASE="${BR%%-terminus*}"
+          echo "BASE=${BASE}" >> "$GITHUB_ENV"
+          echo "RELEASE=${BASE}${BR#"${BASE}-terminus"}" >> "$GITHUB_ENV"
           echo "GO_VERSION=$(sed -n 's/^GO_VERSION = //p' Makefile)" >> "$GITHUB_ENV"
 
       - name: Base release tag, for the version string
-        run: git fetch --depth=10 https://github.com/lightningnetwork/lnd "refs/tags/${RELEASE}:refs/tags/${RELEASE}"
+        run: git fetch --depth=10 https://github.com/lightningnetwork/lnd "refs/tags/${BASE}:refs/tags/${BASE}"
 
       - uses: actions/setup-go@v5
         with:
@@ -108,4 +143,4 @@ jobs:
           TAG="terminus-${RELEASE}"
           gh release create "$TAG" "$NAME.tar.gz" "$NAME.tar.gz.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" \
-            --notes "LND ${RELEASE} plus one commit: zero-conf and scid-alias on static-remote-key channels (no anchors). Built from ${GITHUB_SHA} with LND's make release-install, Go ${GO_VERSION}, linux-amd64."
+            --notes "LND ${BASE} plus the commits of this branch: zero-conf and scid-alias on static-remote-key channels (no anchors); the two async payments onion messages (72, 74) handed to subscribers. Built from ${GITHUB_SHA} with LND's make release-install, Go ${GO_VERSION}, linux-amd64."
