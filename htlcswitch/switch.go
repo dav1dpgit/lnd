@@ -3027,6 +3027,60 @@ func (s *Switch) AddAliasForLink(chanID lnwire.ChannelID,
 	return nil
 }
 
+// heldAddMayPassOfflineLink reports whether an add whose incoming link is not
+// in the switch may still be forwarded. Terminus patch.
+//
+// Stock behaviour is to fail every such add, because the incoming link's
+// exposure to dust cannot be evaluated without the link. That also fails an
+// add that a forward interceptor held and lets go after the incoming peer went
+// offline. An async payment (bolts #1149) does exactly that on purpose: the
+// payer's node holds the payment for an often-offline recipient, and the payer
+// itself need not stay online.
+//
+// An add passes only when both of these hold:
+//   - an interceptor held it and let it go, so an add that was never held is
+//     failed as before, and
+//   - the incoming channel is open in the database and is not waiting for a
+//     close, so only the peer is offline. An add from a channel that is
+//     closing is failed as before.
+//
+// The settle or fail that comes back is kept for the incoming link in its
+// mailbox until the peer returns, as for any forward whose incoming peer goes
+// offline after the add was forwarded.
+func (s *Switch) heldAddMayPassOfflineLink(packet *htlcPacket,
+	htlc *lnwire.UpdateAddHTLC) bool {
+
+	if !packet.letGoByInterceptor || s.cfg.FetchAllOpenChannels == nil {
+		return false
+	}
+
+	openChannels, err := s.cfg.FetchAllOpenChannels()
+	if err != nil {
+		log.Errorf("Unable to fetch open channels for held HTLC(%x): "+
+			"%v", htlc.PaymentHash[:], err)
+
+		return false
+	}
+
+	for _, channel := range openChannels {
+		if channel.ShortChanID() != packet.incomingChanID {
+			continue
+		}
+
+		log.Infof("Forwarding held HTLC(%x) while its incoming link "+
+			"%v is offline: the channel is open, the incoming "+
+			"dust check is skipped", htlc.PaymentHash[:],
+			packet.incomingChanID)
+
+		return true
+	}
+
+	log.Debugf("Held HTLC(%x): incoming channel %v is not among the open "+
+		"channels", htlc.PaymentHash[:], packet.incomingChanID)
+
+	return false
+}
+
 // handlePacketAdd handles forwarding an Add packet.
 func (s *Switch) handlePacketAdd(packet *htlcPacket,
 	htlc *lnwire.UpdateAddHTLC) error {
@@ -3224,7 +3278,7 @@ func (s *Switch) handlePacketAdd(packet *htlcPacket,
 	s.indexMtx.RLock()
 	incomingLink, err := s.getLinkByShortID(packet.incomingChanID)
 	s.indexMtx.RUnlock()
-	if err != nil {
+	if err != nil && !s.heldAddMayPassOfflineLink(packet, htlc) {
 		// If we couldn't find the incoming link, we can't evaluate the
 		// incoming's exposure to dust, so we just fail the HTLC back.
 		linkErr := NewLinkError(
@@ -3236,7 +3290,13 @@ func (s *Switch) handlePacketAdd(packet *htlcPacket,
 
 	// Evaluate whether this HTLC would increase our fee exposure over the
 	// threshold on the incoming link. If it does, fail it backwards.
-	if s.dustExceedsFeeThreshold(
+	//
+	// Terminus patch: incomingLink is nil only for an add that an
+	// interceptor held and let go while its incoming peer is offline (see
+	// heldAddMayPassOfflineLink). The incoming link's exposure cannot be
+	// evaluated then. The link made its own exposure check when the add
+	// arrived, and the destination link's check below stands.
+	if incomingLink != nil && s.dustExceedsFeeThreshold(
 		incomingLink, packet.incomingAmount, true,
 	) {
 		// The incoming dust exceeds the threshold, so we fail the add

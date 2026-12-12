@@ -127,6 +127,12 @@ type htlcPacket struct {
 
 	// inboundFee is the fee schedule of the incoming channel.
 	inboundFee models.InboundFee
+
+	// letGoByInterceptor is set on an add that a forward interceptor held
+	// and then let go (Resume or ResumeModified). Terminus patch: such an
+	// add may reach the switch after its incoming peer went offline, see
+	// Switch.heldAddMayPassOfflineLink. It is kept in memory only.
+	letGoByInterceptor bool
 }
 
 // inKey returns the circuit key used to identify the incoming htlc.

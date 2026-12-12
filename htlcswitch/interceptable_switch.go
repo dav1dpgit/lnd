@@ -819,6 +819,10 @@ func (f *interceptedForward) Packet() InterceptedPacket {
 
 // Resume resumes the default behavior as if the packet was not intercepted.
 func (f *interceptedForward) Resume() error {
+	// Terminus patch: mark the packet as let go by the interceptor, so that
+	// the switch can tell it from an add that was never held.
+	f.packet.letGoByInterceptor = true
+
 	// Forward to the switch. A link quit channel isn't needed, because we
 	// are on a different thread now.
 	return f.htlcSwitch.ForwardPackets(nil, f.packet)
@@ -887,6 +891,10 @@ func (f *interceptedForward) ResumeModified(
 	}
 
 	log.Tracef("Forwarding packet %v", lnutils.SpewLogClosure(f.packet))
+
+	// Terminus patch: mark the packet as let go by the interceptor, as in
+	// Resume.
+	f.packet.letGoByInterceptor = true
 
 	// Forward to the switch. A link quit channel isn't needed, because we
 	// are on a different thread now.
