@@ -9,12 +9,17 @@ name: Terminus image
 # <LND release>-terminus-<n> for a later one (v0.21.8-beta-terminus-2). The image
 # and the binary release carry the same ending (v0.21.8-beta-2), so a build never
 # takes the name of an earlier one.
+#
+# A branch named terminus-test-<anything> runs the unit tests only. Nothing is built
+# and nothing is published from it, whatever the tests say. It is for showing what a
+# test does on code that is not meant to be released.
 
 on:
   push:
     branches:
       - 'v*-terminus'
       - 'v*-terminus-*'
+      - 'terminus-test-*'
   workflow_dispatch: {}
 
 permissions:
@@ -23,11 +28,11 @@ permissions:
 
 jobs:
   # LND's own unit tests for the packages this branch changes outside the channel
-  # code: the onion message payload and the onion message handling. Nothing is
-  # built or published unless they pass.
+  # code: the onion message payload, the onion message handling and the switch.
+  # Nothing is built or published unless they pass.
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -45,8 +50,17 @@ jobs:
       - name: Unit tests (onionmessage)
         run: make unit pkg=onionmessage
 
+      # The one test of the change in the switch, by itself first, so that a failure
+      # of it is seen under its own name.
+      - name: Unit test (htlcswitch, a held add let go while its incoming peer is offline)
+        run: make unit pkg=htlcswitch case=TestSwitchResumeHeldForwardIncomingLinkOffline
+
+      - name: Unit tests (htlcswitch, the whole package)
+        run: make unit pkg=htlcswitch
+
   image:
     needs: test
+    if: ${{ !startsWith(github.ref_name, 'terminus-test-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -83,7 +97,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.description=LND ${{ env.BASE }} plus the commits of this branch: zero-conf and scid-alias on static-remote-key channels; the two async payments onion messages handed to subscribers
+            org.opencontainers.image.description=LND ${{ env.BASE }} plus the commits of this branch: zero-conf and scid-alias on static-remote-key channels; the two async payments onion messages handed to subscribers; a held add let go while its incoming peer is offline is forwarded
 
       - name: Image digest
         run: |
@@ -96,6 +110,7 @@ jobs:
   # overwritten: this step fails instead, and a new release needs a new name.
   binary:
     needs: test
+    if: ${{ !startsWith(github.ref_name, 'terminus-test-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -143,4 +158,4 @@ jobs:
           TAG="terminus-${RELEASE}"
           gh release create "$TAG" "$NAME.tar.gz" "$NAME.tar.gz.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" \
-            --notes "LND ${BASE} plus the commits of this branch: zero-conf and scid-alias on static-remote-key channels (no anchors); the two async payments onion messages (72, 74) handed to subscribers. Built from ${GITHUB_SHA} with LND's make release-install, Go ${GO_VERSION}, linux-amd64."
+            --notes "LND ${BASE} plus the commits of this branch: zero-conf and scid-alias on static-remote-key channels (no anchors); the two async payments onion messages (72, 74) handed to subscribers; an add that a forward interceptor held and let go while its incoming peer is offline is forwarded if its incoming channel is open. Built from ${GITHUB_SHA} with LND's make release-install, Go ${GO_VERSION}, linux-amd64."
